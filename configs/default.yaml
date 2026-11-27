@@ -1,0 +1,14 @@
+# Defaults (also what the command line uses when nothing is given). Keys = option names with underscores.
+data_root: data/RxHandBD
+val_fraction: 0.10
+val_split: label            # label-disjoint validation (no val word in train); 'random' = old optimistic split
+preprocess: none           # e.g. clahe, otsu, sauvola, deskew, clahe+deskew
+img_width: 256
+resize_mode: stretch
+epochs: 40
+batch_size: 16
+accum_steps: 4             # effective batch 64
+lr: 1.0e-4
+patience: 15
+amp: auto
+mamba_backend: auto

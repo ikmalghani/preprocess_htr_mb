@@ -1,0 +1,20 @@
+# NVIDIA GeForce RTX 5090 (32 GB, Blackwell, compute capability 12.0 / sm_120).
+# Run on an RTX 5090 (Ubuntu 26.04, torch 2.15.0+cu132, pure-PyTorch Mamba backend): about 3.5 min per
+# 40-epoch run with early stopping, peak GPU memory about 6.6 GB.
+# Use with a CUDA 12.8+ PyTorch build (cu130 or cu132; see the README). --mamba-backend auto
+# uses mamba-ssm if the import and a short GPU smoke test succeed, otherwise the pure-PyTorch fallback.
+data_root: data/RxHandBD
+val_fraction: 0.10
+val_split: label            # label-disjoint validation (no val word in train); 'random' = old optimistic split
+preprocess: none
+img_width: 256
+epochs: 40
+batch_size: 64              # images per forward pass; 32 GB has headroom (try 128 if you like)
+accum_steps: 1              # effective batch = 64, no accumulation needed
+grad_checkpoint: false
+amp: bf16                   # Blackwell supports bf16; no GradScaler
+mamba_backend: auto
+num_workers: 8
+save_last_every: 1
+lr: 1.0e-4
+patience: 15

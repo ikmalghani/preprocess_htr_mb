@@ -1,0 +1,30 @@
+# OPTIONAL. Official Mamba-2 kernels (mamba-ssm). Linux only. NOT needed: without mamba-ssm, training uses the
+# pure-PyTorch Mamba-2 fallback (--mamba-backend auto/torch), which is what the RTX 5090 runs so far have used.
+#
+# PyPI's mamba-ssm 2.3.2.post1 is a source distribution, not a wheel, so installing it COMPILES its CUDA extension
+# (selective_scan_cuda). Do NOT set MAMBA_SKIP_CUDA_BUILD=TRUE: version 2.3.2.post1 still imports selective_scan_cuda
+# when you `import mamba_ssm`, so a "skipped" build installs but then fails with
+#     ModuleNotFoundError: No module named 'selective_scan_cuda'
+#
+# Requirements for the build:
+#   * torch already installed (a CUDA build; on an RTX 50-series card cu130/cu132), plus requirements.txt
+#   * a CUDA toolkit with nvcc >= 12.8 for RTX 50-series / Blackwell (sm_120); its major version should match
+#     torch.version.cuda (13.x for a cu130/cu132 wheel). Check with: nvcc --version
+#
+# RTX 5090 (from the project folder, venv active):
+#   export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"   # folder that contains bin/nvcc
+#   export TORCH_CUDA_ARCH_LIST="12.0" MAX_JOBS=8      # compile for sm_120 only; limit parallel nvcc RAM use
+#   export MAMBA_FORCE_BUILD=TRUE                      # do not reuse a cached GitHub wheel built without sm_120
+#   uv pip install -r requirements-mamba-cuda.txt --no-build-isolation --no-cache
+# (equivalent to: uv pip install mamba-ssm==2.3.2.post1 --no-build-isolation --no-cache)
+#
+# --no-build-isolation lets the build see your CUDA torch instead of a CPU torch in an isolated build environment;
+# --no-cache stops uv reusing a broken build from an earlier attempt. Then check: python scripts/check_gpu.py
+#
+# causal-conv1d is optional (fused Mamba-2 path) and also always compiles; install it separately as in the README.
+packaging
+setuptools
+wheel
+ninja
+mamba-ssm==2.3.2.post1
+# causal-conv1d>=1.4

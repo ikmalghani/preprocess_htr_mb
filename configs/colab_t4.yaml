@@ -1,0 +1,15 @@
+# Free Colab T4 (16 GB, compute capability 7.5). mamba_backend auto = mamba-ssm kernels if installed, else pure PyTorch.
+data_root: data/RxHandBD
+val_fraction: 0.10
+val_split: label            # label-disjoint validation (no val word in train); 'random' = old optimistic split
+preprocess: none
+img_width: 256
+epochs: 40
+batch_size: 16
+accum_steps: 4
+amp: fp16
+mamba_backend: auto
+num_workers: 2
+save_last_every: 1         # free runtimes can disappear: save every epoch (and copy the run folder to Drive)
+lr: 1.0e-4
+patience: 15

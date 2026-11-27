@@ -1,0 +1,16 @@
+# GTX 1050 Mobile, 4 GB VRAM (Pascal, compute capability 6.1). Conservative, untested on real hardware by the author.
+data_root: data/RxHandBD
+val_fraction: 0.10
+val_split: label            # label-disjoint validation (no val word in train); 'random' = old optimistic split
+preprocess: none
+img_width: 256
+epochs: 40
+batch_size: 4              # micro-batch; lower to 2 if you run out of memory
+accum_steps: 16            # effective batch 64
+grad_checkpoint: true      # trades ~30 % speed for much lower activation memory
+amp: off                   # Pascal has no tensor cores: fp16 gives no speed-up
+mamba_backend: torch       # the Triton kernels in mamba-ssm need compute capability >= 7.0
+num_workers: 2
+save_last_every: 2         # last.pth is ~1.3 GB; saving every 2nd epoch is kinder to a laptop disk
+lr: 1.0e-4
+patience: 15

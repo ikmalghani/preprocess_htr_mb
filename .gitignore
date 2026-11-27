@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+data/RxHandBD/
+data/*.zip
+data/synthetic_rx/
+checkpoints/*.pth
+runs/
+*.pth
+preprocessing_preview.png
+results/

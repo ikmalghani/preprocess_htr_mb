@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest>=8.0
+# only for scripts/verify_against_upstream.py (upstream imports them):
+timm>=1.0
+einops>=0.8
+torchvision

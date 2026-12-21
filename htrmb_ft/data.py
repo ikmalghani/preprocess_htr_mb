@@ -1,9 +1,13 @@
-"""RxHandBD loading, validation split, and the image dataset.
+"""Dataset loading, validation split, and the image dataset.
 
 RxHandBD (Islam, Zenodo record 18478741, MIT licence): 5,578 cropped handwritten prescription *words*, all stored as
 128x128 JPEGs, pre-split 80/20 into ``Train_Set`` (4,463) and ``Test_Set`` (1,115), with CSV files that have the columns
 ``Images,Text`` (``Train_Label.csv`` and ``Test_Labels.csv`` in the "AI compatible" ``RxHandBD.zip``). Folder discovery here
 is case-insensitive and tolerant of an extra top-level folder, and every path can be overridden explicitly.
+
+Doctor's Handwritten Prescription BD (``--dataset docbd``) is loaded from a *prepared* folder written by
+``scripts/prepare_docbd.py`` (see ``htrmb_ft.docbd`` and ``htrmb_ft.datasets``). Image reading composites PNG alpha onto
+white before greyscale conversion so both datasets share the same pre-processing pipeline.
 """
 from __future__ import annotations
 
@@ -89,12 +93,12 @@ def read_split(csv_path, img_dir, image_col="Images", text_col="Text", strict=Tr
     return samples
 
 
-VAL_SPLIT_MODES = ("label", "random")
-_VAL_SPLIT_ALIASES = {"by_label": "label", "label": "label", "random": "random"}
+VAL_SPLIT_MODES = ("label", "random", "official")
+_VAL_SPLIT_ALIASES = {"by_label": "label", "label": "label", "random": "random", "official": "official"}
 
 
 def canonical_val_split(mode: str) -> str:
-    """'label' (also accepts the old name 'by_label') or 'random'."""
+    """'label' (also accepts the old name 'by_label'), 'random', or 'official' (DocBD cleaned official val split)."""
     try:
         return _VAL_SPLIT_ALIASES[mode]
     except KeyError:
@@ -118,6 +122,8 @@ def split_validation(samples: list[Sample], fraction: float, mode: str, seed: in
                     in both train and val, so validation CER is optimistic.
     """
     mode = canonical_val_split(mode)
+    if mode == "official":
+        raise ValueError("--val-split official uses a dataset's own validation folder; it is not an image-level split of the training set")
     if not 0.0 <= fraction < 1.0:
         raise ValueError("val fraction must be in [0, 1)")
     rng = np.random.RandomState(seed)
@@ -170,8 +176,56 @@ def split_report(train: list[Sample], val: list[Sample]) -> dict:
 
 
 # ---------------------------------------------------------------- images
+def _as_uint8(img: np.ndarray) -> np.ndarray:
+    if img.dtype == np.uint8:
+        return img
+    if np.issubdtype(img.dtype, np.integer):
+        info = np.iinfo(img.dtype)
+        return np.clip(np.round(img.astype(np.float32) * (255.0 / info.max)), 0, 255).astype(np.uint8)
+    return np.clip(np.round(img.astype(np.float32) * (255.0 if img.max() <= 1.0 else 1.0)), 0, 255).astype(np.uint8)
+
+
+def composite_to_gray(img: np.ndarray) -> np.ndarray:
+    """Turn a decoded image into uint8 greyscale.
+
+    RGBA / grey+alpha images are composited onto a white background first, so transparent pixels become paper-white
+    rather than whatever colour happened to sit in the RGB channels (often black). Images without alpha keep the same
+    greyscale conversion as ``cv2.IMREAD_GRAYSCALE``.
+    """
+    img = _as_uint8(img)
+    if img.ndim == 2:
+        return img
+    if img.ndim != 3:
+        raise ValueError(f"unsupported image shape {img.shape}")
+    channels = img.shape[2]
+    if channels == 1:
+        return img[:, :, 0]
+    if channels == 2:  # grey + alpha
+        gray = img[:, :, 0].astype(np.float32)
+        alpha = img[:, :, 1].astype(np.float32) / 255.0
+        return np.clip(np.round(gray * alpha + 255.0 * (1.0 - alpha)), 0, 255).astype(np.uint8)
+    if channels == 3:
+        return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    if channels == 4:  # BGRA
+        bgr = img[:, :, :3].astype(np.float32)
+        alpha = img[:, :, 3:4].astype(np.float32) / 255.0
+        composited = np.clip(np.round(bgr * alpha + 255.0 * (1.0 - alpha)), 0, 255).astype(np.uint8)
+        return cv2.cvtColor(composited, cv2.COLOR_BGR2GRAY)
+    raise ValueError(f"unsupported channel count {channels}")
+
+
+def _image_has_alpha(img: np.ndarray) -> bool:
+    return img.ndim == 3 and img.shape[2] in (2, 4)
+
+
 def read_gray(path: str) -> np.ndarray:
     data = np.fromfile(path, dtype=np.uint8)  # np.fromfile + imdecode handles non-ASCII paths on Windows
+    raw = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        raise IOError(f"could not read image {path}")
+    if _image_has_alpha(raw):
+        return composite_to_gray(raw)
+    # No alpha: keep the historical RxHandBD path (JPEG greyscale decode) so existing runs stay bit-identical.
     img = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise IOError(f"could not read image {path}")

@@ -132,7 +132,8 @@ def write_runs_csv(rows: list[dict], path: Path) -> None:
         w.writerows(rows)
 
 
-def write_summary(summary: list[dict], csv_path: Path, md_path: Path, title_note: str = "") -> None:
+def write_summary(summary: list[dict], csv_path: Path, md_path: Path, title_note: str = "",
+                 dataset_title: str = "RxHandBD") -> None:
     csv_path, md_path = Path(csv_path), Path(md_path)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     fields = ["rank", "method", "val_split", "n_runs", "n_planned", "seeds"]
@@ -145,7 +146,7 @@ def write_summary(summary: list[dict], csv_path: Path, md_path: Path, title_note
             w.writerow({k: ("" if r.get(k) is None else (round(r[k], 4) if isinstance(r.get(k), float) else r.get(k)))
                         for k in fields})
     head = ["#", "method", "runs"] + [label for _, label in AGG_METRICS]
-    lines = ["# Pre-processing sweep: RxHandBD test set", ""]
+    lines = [f"# Pre-processing sweep: {dataset_title} test set", ""]
     if title_note:
         lines += [title_note, ""]
     lines += ["Mean ± sample standard deviation over seeds (a single value means only one run finished). "

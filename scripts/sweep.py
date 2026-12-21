@@ -29,10 +29,13 @@ sys.path.insert(0, str(ROOT))
 
 from htrmb_ft import preprocess as pp  # noqa: E402
 from htrmb_ft.config import build_train_parser, derive_run_name, parse_with_yaml  # noqa: E402
+from htrmb_ft.datasets import DATASETS, canonical_dataset, display_name  # noqa: E402
 from htrmb_ft.sweep import (DEFAULT_CHAINS, DEFAULT_METHODS, DEFAULT_SEEDS, aggregate, collect_run, run_status,  # noqa: E402
                             write_runs_csv, write_summary)
 
-OWNED = {"--preprocess", "--seed", "--run-name", "--out-dir", "--val-split"}  # set per run by the sweep
+OWNED = {"--preprocess", "--seed", "--run-name", "--out-dir", "--val-split", "--dataset"}  # set per run by the sweep
+DEFAULT_OUT_DIR = "runs/sweep"
+DEFAULT_RESULTS_DIR = "results"
 
 
 def build_parser():
@@ -42,9 +45,11 @@ def build_parser():
     p.add_argument("--chains", nargs="*", default=DEFAULT_CHAINS,
                    help=f"extra chains added after --methods (default: {' '.join(DEFAULT_CHAINS)}; give '--chains' alone for none)")
     p.add_argument("--seeds", nargs="+", type=int, default=DEFAULT_SEEDS)
-    p.add_argument("--val-split", choices=["label", "random"], default="label")
-    p.add_argument("--out-dir", default="runs/sweep", help="parent folder of the run folders")
-    p.add_argument("--results-dir", default="results")
+    p.add_argument("--dataset", choices=list(DATASETS), default="rxhandbd",
+                   help="rxhandbd (default) or docbd; DocBD runs write to runs/sweep_docbd and results/docbd unless overridden")
+    p.add_argument("--val-split", choices=["label", "random", "official"], default="label")
+    p.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="parent folder of the run folders")
+    p.add_argument("--results-dir", default=DEFAULT_RESULTS_DIR)
     p.add_argument("--eval-batch-size", type=int, default=64)
     p.add_argument("--keep-last", action="store_true",
                    help="keep each finished run's last.pth (~1.3 GB, only needed to resume); by default it is deleted "
@@ -66,6 +71,8 @@ def plan_runs(args, train_argv):
     for m in methods:
         for seed in args.seeds:
             extra = ["--preprocess", m, "--seed", str(seed), "--val-split", args.val_split, "--out-dir", args.out_dir]
+            if args.dataset != "rxhandbd":
+                extra += ["--dataset", args.dataset]
             targs = parse_with_yaml(build_train_parser(), train_argv + extra)
             name = derive_run_name(targs)
             run_dir = Path(args.out_dir) / name
@@ -127,21 +134,38 @@ def write_results(plan, args):
     res = Path(args.results_dir)
     write_runs_csv(rows, res / "sweep_runs.csv")
     summary = aggregate(rows)
-    note = (f"Validation split: `{args.val_split}`; seeds {' '.join(map(str, args.seeds))}; "
+    note = (f"Dataset: `{args.dataset}`; validation split: `{args.val_split}`; seeds {' '.join(map(str, args.seeds))}; "
             f"run folders under `{args.out_dir}`; generated {datetime.now():%Y-%m-%d %H:%M}.")
-    write_summary(summary, res / "sweep_summary.csv", res / "sweep_summary.md", note)
+    write_summary(summary, res / "sweep_summary.csv", res / "sweep_summary.md", note,
+                  dataset_title=display_name(args.dataset))
     return rows, summary
 
 
+def _apply_dataset_output_defaults(args, argv) -> None:
+    args.dataset = canonical_dataset(args.dataset)
+    argv = argv or []
+    cli_out = any(a == "--out-dir" or a.startswith("--out-dir=") for a in argv)
+    cli_res = any(a == "--results-dir" or a.startswith("--results-dir=") for a in argv)
+    if args.dataset != "rxhandbd":
+        if not cli_out and args.out_dir == DEFAULT_OUT_DIR:
+            args.out_dir = f"runs/sweep_{args.dataset}"
+        if not cli_res and args.results_dir == DEFAULT_RESULTS_DIR:
+            args.results_dir = f"results/{args.dataset}"
+    if args.dataset == "rxhandbd" and args.val_split == "official":
+        raise SystemExit("RxHandBD has no official validation split; use --val-split label or random")
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
     args, train_argv = build_parser().parse_known_args(argv)
     clash = sorted({a.split("=")[0] for a in train_argv} & OWNED)
     if clash:
-        raise SystemExit(f"{clash} are set by the sweep itself; use --methods / --seeds / --val-split / --out-dir instead")
+        raise SystemExit(f"{clash} are set by the sweep itself; use --methods / --seeds / --val-split / --out-dir / --dataset instead")
+    _apply_dataset_output_defaults(args, argv)
     plan = plan_runs(args, train_argv)
     n_methods = len({r["method"] for r in plan})
-    print(f"sweep: {n_methods} methods x {len(args.seeds)} seeds = {len(plan)} runs | val split '{args.val_split}' | "
-          f"runs in {args.out_dir} | tables in {args.results_dir}")
+    print(f"sweep: {display_name(args.dataset)} | {n_methods} methods x {len(args.seeds)} seeds = {len(plan)} runs | "
+          f"val split '{args.val_split}' | runs in {args.out_dir} | tables in {args.results_dir}")
     if train_argv:
         print("passed to train.py:", " ".join(train_argv))
 

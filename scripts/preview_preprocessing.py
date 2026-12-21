@@ -2,6 +2,7 @@
 """Save a contact sheet showing the same images under several pre-processing chains (useful for the thesis figures).
 
     python scripts/preview_preprocessing.py --data-root data/RxHandBD --methods none clahe otsu sauvola deskew clahe+deskew --n 6
+    python scripts/preview_preprocessing.py --dataset docbd --methods none clahe otsu sauvola deskew --n 6
 """
 import argparse
 import sys
@@ -12,12 +13,14 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from htrmb_ft import preprocess as pp  # noqa: E402
-from htrmb_ft.data import locate_rxhandbd, prepare_image, read_gray, read_split  # noqa: E402
+from htrmb_ft.data import prepare_image, read_gray, read_split  # noqa: E402
+from htrmb_ft.datasets import DATASETS, canonical_dataset, default_columns, default_data_root, locate_dataset  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data-root", default="data/RxHandBD")
+    ap.add_argument("--dataset", choices=list(DATASETS), default="rxhandbd")
+    ap.add_argument("--data-root", default=None, help="default: data/RxHandBD, or the prepared DocBD folder with --dataset docbd")
     ap.add_argument("--methods", nargs="+", default=["none", "normalise", "clahe", "otsu", "adaptive", "sauvola", "deskew"])
     ap.add_argument("--n", type=int, default=6)
     ap.add_argument("--seed", type=int, default=0)
@@ -25,8 +28,11 @@ def main():
     ap.add_argument("--preprocess-module")
     a = ap.parse_args()
     pp.load_extra_methods(a.preprocess_module)
-    paths = locate_rxhandbd(a.data_root)
-    samples = read_split(paths["train_csv"], paths["train_dir"])
+    dataset = canonical_dataset(a.dataset)
+    data_root = a.data_root or default_data_root(dataset)
+    paths = locate_dataset(dataset, data_root)
+    image_col, text_col = default_columns(dataset)
+    samples = read_split(paths["train_csv"], paths["train_dir"], image_col, text_col)
     pick = np.random.RandomState(a.seed).choice(len(samples), a.n, replace=False)
     pipes = [pp.Pipeline(m) for m in a.methods]
     cell_w, cell_h, label_w = 256, 64, 150

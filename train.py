@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Fine-tune (or train) HTR-MB on RxHandBD.
+"""Fine-tune (or train) HTR-MB on RxHandBD or Doctor's Handwritten Prescription BD.
 
 Example (4 GB GPU, fine-tuning from the IAM checkpoint):
     python train.py --config configs/gtx1050_4gb.yaml --pretrained checkpoints/iam.pth --preprocess clahe
@@ -22,7 +22,8 @@ from htrmb_ft import mamba2, preprocess as pp
 from htrmb_ft.charset import Charset
 from htrmb_ft.checkpoint import load_pretrained, load_state_dict_from_file, measure_head_alignment
 from htrmb_ft.config import build_train_parser, derive_run_name, effective_split_seed, parse_with_yaml
-from htrmb_ft.data import WordImageDataset, collate, locate_rxhandbd, read_split, split_report, split_validation
+from htrmb_ft.data import WordImageDataset, collate
+from htrmb_ft.datasets import display_name, load_splits, locate_dataset
 from htrmb_ft.engine import autocast_ctx, ctc_loss, predict
 from htrmb_ft.metrics import per_sample, summarise
 from htrmb_ft.model import ModelConfig, build_model, count_parameters
@@ -79,6 +80,7 @@ def run_signature(args, charset):
                 epochs=args.epochs, lr=args.lr, pretrained=Path(args.pretrained).name if args.pretrained else None,
                 head_init=args.head_init, ema=args.ema, seed=args.seed, val_split=args.val_split,
                 val_fraction=args.val_fraction, split_seed=effective_split_seed(args),
+                dataset=getattr(args, "dataset", "rxhandbd"),
                 charset=hashlib.md5("".join(charset.chars).encode()).hexdigest())
 
 
@@ -104,17 +106,23 @@ def _main(argv=None):
     mamba2.set_backend(backend)
 
     # ------------------------------------------------------------ data
-    paths = locate_rxhandbd(args.data_root, args.train_csv, args.test_csv, args.train_dir, args.test_dir)
-    full_train = read_split(paths["train_csv"], paths["train_dir"], args.image_col, args.text_col)
-    if args.max_train_samples:
-        full_train = full_train[:args.max_train_samples]
-    split_seed = effective_split_seed(args)
-    train_s, val_s = split_validation(full_train, args.val_fraction, args.val_split, split_seed)
-    split_info = split_report(train_s, val_s)
+    try:
+        paths = locate_dataset(args.dataset, args.data_root, args.train_csv, args.test_csv, args.train_dir, args.test_dir,
+                               getattr(args, "val_csv", None), getattr(args, "val_dir", None))
+        split_seed = effective_split_seed(args)
+        train_s, val_s, _test_s, full_train, split_info = load_splits(
+            args.dataset, paths, args.image_col, args.text_col, args.val_split, args.val_fraction, split_seed,
+            args.max_train_samples)
+    except (FileNotFoundError, ValueError, KeyError) as e:
+        raise SystemExit(str(e)) from e
     if not val_s:
-        raise SystemExit("validation set is empty; use --val-fraction > 0 (early stopping and best-model selection need it)")
-    charset = Charset.load(args.charset_file) if args.charset_file else Charset.from_labels([s.label for s in full_train])
-    bad = sorted({c for s in full_train for c in charset.unknown(s.label)})
+        raise SystemExit("validation set is empty; use --val-fraction > 0 or --val-split official "
+                         "(early stopping and best-model selection need a validation set)")
+    # RxHandBD: train+val is exactly the official training set (charset must cover validation labels).
+    # DocBD official: include the official validation labels too, otherwise validation CTC encoding can fail.
+    charset_samples = list(train_s) + list(val_s)
+    charset = Charset.load(args.charset_file) if args.charset_file else Charset.from_labels([s.label for s in charset_samples])
+    bad = sorted({c for s in charset_samples for c in charset.unknown(s.label)})
     if bad:
         raise SystemExit(f"training labels contain characters missing from the charset: {bad}")
 
@@ -125,6 +133,7 @@ def _main(argv=None):
     charset.save(run_dir / "charset.json")
     (run_dir / "config.yaml").write_text(yaml.safe_dump(vars(args), sort_keys=True), encoding="utf-8")
 
+    print(f"dataset: {display_name(args.dataset)} ({args.dataset}) | data root {Path(args.data_root)}")
     print(f"data: train {len(train_s)} | val {len(val_s)} (split={args.val_split}, fraction={args.val_fraction}, "
           f"split seed {split_seed}) | charset {len(charset)} characters (+ CTC blank = {charset.nb_cls} classes)")
     print(f"validation split: train {split_info['train_images']} images / {split_info['train_labels']} unique labels | "
@@ -134,11 +143,14 @@ def _main(argv=None):
         if split_info["overlapping_labels"]:
             raise SystemExit(f"internal error: label-disjoint split shares labels {split_info['overlap_examples']}")
         print("label-disjoint check passed: no validation label occurs in the training images")
+    elif args.val_split == "official":
+        print(f"note: official validation split; {split_info['val_images_with_train_label']}/{split_info['val_images']} "
+              "validation images have a label that also occurs in training")
     else:
         print(f"note: random split; {split_info['val_images_with_train_label']}/{split_info['val_images']} validation images "
               "have a label that also occurs in training, so validation CER is optimistic")
     (run_dir / "split_info.json").write_text(json.dumps(dict(split_info, val_split=args.val_split, val_fraction=args.val_fraction,
-                                                             split_seed=split_seed), indent=1), encoding="utf-8")
+                                                             split_seed=split_seed, dataset=args.dataset), indent=1), encoding="utf-8")
     (run_dir / "val_files.txt").write_text("".join(f"{x.file}\t{x.label}\n" for x in val_s), encoding="utf-8")
     print(f"pre-processing: {pipeline!r} | input {args.img_height}x{args.img_width} ({args.resize_mode}) | augmentation: {args.augment}")
     t0 = time.time()
@@ -162,8 +174,10 @@ def _main(argv=None):
     resume_ck = None
     if args.resume and last_path.is_file():
         resume_ck = torch.load(last_path, map_location="cpu", weights_only=False)
-        if resume_ck.get("signature") != sig:
-            diff = {k: (resume_ck["signature"].get(k), sig[k]) for k in sig if resume_ck["signature"].get(k) != sig[k]}
+        old_sig = dict(resume_ck.get("signature") or {})
+        old_sig.setdefault("dataset", "rxhandbd")  # checkpoints written before --dataset existed
+        if old_sig != sig:
+            diff = {k: (old_sig.get(k), sig[k]) for k in sig if old_sig.get(k) != sig[k]}
             raise SystemExit(f"{last_path} was made with different settings {diff}. Use another --run-name, or --no-resume "
                              "to start this run again from the beginning (the old files in the folder are overwritten).")
 
@@ -331,7 +345,8 @@ def _main(argv=None):
     summary = dict(mode=mode, best_epoch=state["best_epoch"], best_val_CER=state["best_cer"], best_val_WER=state["best_wer"],
                    epochs_run=state["epoch"], train_seconds=state["elapsed"], parameters=n_params, backend=backend,
                    preprocess=args.preprocess, pretrained=pretrained_info, signature=sig, seed=args.seed,
-                   val_split=args.val_split, split_seed=effective_split_seed(args), split=split_info)
+                   val_split=args.val_split, split_seed=effective_split_seed(args), split=split_info,
+                   dataset=args.dataset)
     (run_dir / "train_summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
     print(f"done: best epoch {state['best_epoch']} | val CER {state['best_cer']:.2f}% WER {state['best_wer']:.2f}% | {state['elapsed'] / 60:.1f} min")
     print(f"next: python evaluate.py --checkpoint {best_path}")

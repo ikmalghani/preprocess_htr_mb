@@ -2,11 +2,14 @@
 
 Fine-tune **HTR-MB** (ResNet patch embedding, bidirectional Mamba-2 blocks, BiLSTM head, CTC loss) on **RxHandBD**
 (handwritten prescription words, Bangladesh), with a pluggable pre-processing stage so that different pre-processing
-techniques can be compared under identical training conditions. Built for a master's thesis on pre-processing for medical
+techniques can be compared under identical training conditions. The same pilot and pre-processing sweep can also be run
+on **Doctor's Handwritten Prescription BD** (`--dataset docbd`) and compared side by side with RxHandBD.
+Built for a master's thesis on pre-processing for medical
 handwriting recognition; it runs on an RTX 5090 (the intended lab machine), on a 4 GB laptop GPU, on Google Colab, or on the CPU (very slowly, for testing only).
 
 * Model: HTR-MB, Botti et al., *Pattern Recognition* 182 (2027) 114858, code at <https://github.com/FilippoBotti/HTR-MB>.
 * Data: RxHandBD, Zenodo record [18478741](https://zenodo.org/records/18478741) (MIT licence).
+* Second dataset: Doctor's Handwritten Prescription BD, Mia et al., 2024; Mendeley Data v2 [`zjjtptvn6f`](https://data.mendeley.com/datasets/zjjtptvn6f/2) (DOI [10.17632/zjjtptvn6f.2](https://doi.org/10.17632/zjjtptvn6f.2)), also on Kaggle [`mamun1113/doctors-handwritten-prescription-bd-dataset`](https://www.kaggle.com/datasets/mamun1113/doctors-handwritten-prescription-bd-dataset).
 * Licences and what is (not) copied from upstream: see [`NOTICE.md`](NOTICE.md). **Please cite both papers/datasets.**
 
 ## 1. What you get
@@ -19,12 +22,15 @@ handwriting recognition; it runs on an RTX 5090 (the intended lab machine), on a
 | `htrmb_ft/` | Library: `model.py` (HTR-MB), `mamba2.py` (Mamba-2 backends), `data.py`, `preprocess.py`, `augment.py`, `metrics.py`, ... |
 | `configs/*.yaml` | `default.yaml`, `rtx5090_32gb.yaml`, `gtx1050_4gb.yaml`, `colab_t4.yaml` |
 | `scripts/download_rxhandbd.py` | Downloads and MD5-checks the dataset from Zenodo |
+| `scripts/prepare_docbd.py` | Cleans Doctor's Handwritten Prescription BD (deduplicates, drops conflicting labels, writes a JSON report) |
 | `scripts/preview_preprocessing.py` | Contact sheet of the same words under several pre-processing chains (thesis figure) |
 | `scripts/make_synthetic_dataset.py` | Tiny fake dataset in the RxHandBD layout, for smoke tests |
+| `scripts/make_synthetic_docbd.py` | Tiny fake dataset in the DocBD layout, for smoke tests |
 | `scripts/verify_against_upstream.py` | Proves numerically that `htrmb_ft.model` equals the upstream model |
 | `scripts/check_gpu.py` | Prints the driver, the torch CUDA build, `get_arch_list()`, and a mamba-ssm smoke test |
 | `scripts/sweep.py` | Pre-processing sweep: train + evaluate every method/chain x seed, then one comparison table (section 6.2) |
-| `tests/` | `pytest` suite (metrics, data, label-disjoint split, sweep tables, pre-processing, model, end-to-end train/resume/evaluate/infer) |
+| `scripts/compare_sweeps.py` | Side-by-side RxHandBD vs DocBD table from the two `sweep_summary.csv` files (section 6.4) |
+| `tests/` | `pytest` suite (metrics, data, label-disjoint split, sweep tables, pre-processing, model, DocBD dedup / RGBA loading, end-to-end train/resume/evaluate/infer) |
 
 ## 2. The dataset (what is verified, and the assumptions)
 
@@ -43,6 +49,75 @@ Verified on the downloaded `RxHandBD.zip` (MD5 `c096859fcccb33655edaf34e4c1e7a06
 Choices made by this project (there is no official validation split): the official split is used as the **test** set; the **validation** set is about 10 % of the training images (`--val-fraction`),
 held out **by label** by default (`--val-split label`: no validation word occurs in training; see section 6.1). The character set is built from the
 *training* labels (not the test labels), so a test character such as `?` can never be predicted and counts as an error.
+
+### 2.1 Doctor's Handwritten Prescription BD (`--dataset docbd`)
+
+Mia et al., 2024: 4,680 PNG word images of 78 Latin-script medicine names, official 60/20/20 split (3,120 / 780 / 780).
+The raw extracted archive has this layout:
+
+```
+Dataset/Training/training_words/*.png
+Dataset/Training/training_labels.csv          # columns IMAGE,MEDICINE_NAME,GENERIC_NAME
+Dataset/Validation/validation_words/*.png
+Dataset/Validation/validation_labels.csv
+Dataset/Testing/testing_words/*.png
+Dataset/Testing/testing_labels.csv
+```
+
+`MEDICINE_NAME` is the recognition target (same task as RxHandBD's medicine-name words). Images keep their natural aspect
+ratio (median about 157 x 54 px) and some PNGs have an alpha channel. The raw release also contains exact duplicate
+images, including copies that leak across train/val/test and a few duplicate groups whose `MEDICINE_NAME` labels disagree.
+**Always run the preparation script before training**; it never writes into the raw folder.
+
+```bash
+# download Dataset.zip from Mendeley Data v2 (zjjtptvn6f) or the Kaggle mirror, then unzip it
+python scripts/prepare_docbd.py --raw path/to/Dataset --out data/DoctorsHandwrittenPrescriptionBD
+```
+
+Cleaning rules (deterministic):
+
+* SHA-256 of the raw PNG bytes identifies exact duplicates.
+* If a duplicate group has more than one `MEDICINE_NAME`, **every** image in that group is dropped.
+* Remaining identical images are kept once. If copies sit in more than one split, the test copy is kept, otherwise the
+  validation copy, otherwise the training copy, so the cleaned train/val/test sets share no image.
+* Before/after counts, the number of conflicting groups, and the number of cross-split leaks removed are printed and
+  written to `data/DoctorsHandwrittenPrescriptionBD/prepare_report.json`.
+
+The prepared folder keeps the same Training/Validation/Testing layout, plus `dataset.json`. Training refuses a raw
+`Dataset/` tree that has not been prepared.
+
+Validation options for DocBD:
+
+* `--val-split label` (default, same as RxHandBD): the cleaned official train and validation images are pooled, then a
+  label-disjoint validation set is held out (`--val-fraction`, default 10 %). The cleaned official test set stays held out.
+* `--val-split official`: use the cleaned official train / validation / test folders as they are.
+* `--val-split random`: same pool as `label`, but an image-level random validation split.
+
+PNG alpha is composited onto white before greyscale conversion. Pre-processing then runs on that greyscale image at the
+original resolution, and the result is resized to the HTR-MB input (height 64, default width 256), exactly as for RxHandBD.
+The default `--resize-mode stretch` is unchanged so the two datasets can be swept with the same command; `--resize-mode keep_aspect`
+is available if you want HTR-MB's aspect-preserving pad on DocBD's non-square crops.
+
+Pilot and sweep (same flags as RxHandBD, plus `--dataset docbd`):
+
+```bash
+python train.py --dataset docbd --config configs/rtx5090_32gb.yaml --pretrained checkpoints/iam.pth --preprocess none
+python evaluate.py --checkpoint runs/ft_docbd_none_w256_vlabel_s123/best.pth
+
+# cleaned official validation folder instead of the label-disjoint split
+python train.py --dataset docbd --val-split official --config configs/rtx5090_32gb.yaml --pretrained checkpoints/iam.pth --preprocess none
+python evaluate.py --checkpoint runs/ft_docbd_none_w256_vofficial_s123/best.pth
+
+python scripts/sweep.py --dataset docbd --config configs/rtx5090_32gb.yaml --pretrained checkpoints/iam.pth
+# tables land in results/docbd/; run folders in runs/sweep_docbd/
+
+# after both sweeps have finished:
+python scripts/compare_sweeps.py
+```
+
+`--dataset docbd` switches the default data root to `data/DoctorsHandwrittenPrescriptionBD` and the CSV columns to
+`IMAGE` / `MEDICINE_NAME`, even when a YAML config still lists the RxHandBD paths. Pass `--data-root` to override.
+RxHandBD commands, defaults and run-folder names are unchanged (`--dataset rxhandbd` is the default).
 
 ## 3. Install uv
 
@@ -154,6 +229,10 @@ python evaluate.py --checkpoint runs/ft_none_w256_vlabel_s123/best.pth
 
 # the thesis comparison: every pre-processing method x 3 seeds, one table at the end (section 6.2)
 python scripts/sweep.py --config configs/rtx5090_32gb.yaml --pretrained checkpoints/iam.pth
+# the same sweep on Doctor's Handwritten Prescription BD, then a side-by-side table (sections 2.1 and 6.4)
+# python scripts/prepare_docbd.py --raw path/to/Dataset
+# python scripts/sweep.py --dataset docbd --config configs/rtx5090_32gb.yaml --pretrained checkpoints/iam.pth
+# python scripts/compare_sweeps.py
 
 python infer.py --checkpoint runs/ft_none_w256_vlabel_s123/best.pth --input some_word.jpg
 ```
@@ -238,7 +317,7 @@ python infer.py --checkpoint runs/ft_clahe_w256_vlabel_s123/best.pth --input som
 python infer.py --checkpoint runs/ft_clahe_w256_vlabel_s123/best.pth --input some_folder/ --output predictions.csv
 ```
 
-Run folders are named `<ft|scratch>_<method>_w<width>_v<split>_s<seed>`, e.g. `ft_clahe-deskew_w256_vlabel_s123` (`+` becomes `-`). Runs made before the label split (e.g. `runs/ft_none_w256_s123`) keep their old names and are not touched.
+Run folders are named `<ft|scratch>_<method>_w<width>_v<split>_s<seed>`, e.g. `ft_clahe-deskew_w256_vlabel_s123` (`+` becomes `-`). DocBD runs insert the dataset id: `ft_docbd_clahe-deskew_w256_vlabel_s123`. Runs made before the label split (e.g. `runs/ft_none_w256_s123`) keep their old names and are not touched.
 
 `--max-train-samples N` is a debugging switch (the character set is then built from those N images only). Run `python train.py --help` for every option. Settings can come from a YAML file (`--config`), and the command line overrides the file. Each run writes to
 `runs/<run-name>/`: `best.pth` (validated weights, ~340 MB, used by `evaluate.py`/`infer.py`), `last.pth` (full resume state, ~1.3 GB), `history.csv`,
@@ -291,6 +370,8 @@ Useful options (anything the sweep does not know, such as `--config`, `--pretrai
 | `--chains clahe+deskew median+otsu` | extra chains added after `--methods`; `--chains` with nothing after it adds none |
 | `--seeds 123 456 789 1011 1213` | seeds (more seeds = tighter standard deviations) |
 | `--val-split random` | the old, optimistic validation split |
+| `--val-split official` | DocBD only: cleaned official validation folder |
+| `--dataset docbd` | run the same sweep on prepared Doctor's Handwritten Prescription BD (`runs/sweep_docbd`, `results/docbd`) |
 | `--out-dir runs/sweep` / `--results-dir results` | where the run folders and the tables go (defaults shown) |
 | `--dry-run` | print every planned run with its status and the exact commands; run and write nothing |
 | `--collect-only` | rebuild the tables from existing run folders without training |
@@ -312,6 +393,23 @@ Outputs (tables are rewritten after every run, so you can look at them while the
 ```
 
 For the thesis: report test CER (mean ± SD over seeds) as the main figure, with the seen/unseen columns showing whether a method helps on new words or only on familiar ones. With only 3 seeds, differences smaller than about one standard deviation should not be called improvements; a paired test per seed, or more seeds, is the safer basis for that claim.
+
+### 6.4 Comparing RxHandBD and DocBD sweeps
+
+After both sweeps have written their summaries:
+
+```bash
+python scripts/sweep.py --config configs/rtx5090_32gb.yaml --pretrained checkpoints/iam.pth
+python scripts/sweep.py --dataset docbd --config configs/rtx5090_32gb.yaml --pretrained checkpoints/iam.pth
+python scripts/compare_sweeps.py \
+    --rxhandbd results/sweep_summary.csv \
+    --docbd results/docbd/sweep_summary.csv
+```
+
+This writes `results/compare_rxhandbd_docbd.csv` and `results/compare_rxhandbd_docbd.md`: one row per pre-processing
+method, with mean ± SD test CER / WER / unseen CER on each dataset and the DocBD−RxHandBD test-CER difference.
+Absolute CER is not a claim that one dataset is harder in isolation: the test sets, image sizes and label vocabularies differ.
+Keep `--resize-mode`, `--img-width`, seeds and `--val-split` the same on both sweeps if you want the pre-processing comparison to stay aligned.
 
 ### 6.3 Pre-processing choices (`--preprocess`)
 
@@ -379,6 +477,8 @@ Look at `test_predictions.csv` (columns include `seen_label`, `confidence`) for 
 | Symptom | Fix |
 |---|---|
 | `Could not find the training label CSV` | Run `python scripts/download_rxhandbd.py`, or pass `--data-root` / `--train-csv`/`--train-dir` |
+| DocBD: `has no dataset.json` / prepared folder not found | Unzip the raw `Dataset/` folder and run `python scripts/prepare_docbd.py --raw path/to/Dataset` |
+| `--val-split official` rejected | That mode is only for DocBD. RxHandBD has no official validation split; use `label` or `random` |
 | `torch.cuda.is_available()` is False, or `no kernel image is available for execution on the device` | Wrong torch build for the GPU. Run `python scripts/check_gpu.py`. An RTX 5090 needs `sm_120` in `get_arch_list()` (use `cu132` or `cu130`, never `cu126`). A GTX 1050 needs `sm_61` (use `cu126`). Update the NVIDIA driver if `nvidia-smi` reports a CUDA version older than the wheel |
 | `[mamba] using the pure-PyTorch backend (...)` | Informational: `mamba-ssm` is missing, unsupported on your OS/GPU, or failed its smoke test. Training still works |
 | `pip/uv` tries to build `mamba-ssm` and fails; `nvcc` not found; `Microsoft Visual C++ 14.0 or greater is required` | `mamba-ssm` is optional: `uv pip uninstall mamba-ssm` and train with the pure-PyTorch backend. To build it you need a CUDA toolkit with `nvcc` >= 12.8 on an RTX 50-series card, `TORCH_CUDA_ARCH_LIST="12.0"`, `--no-build-isolation --no-cache` (section 4). On Windows use WSL2 |
@@ -412,3 +512,4 @@ python -m pytest -q tests
 ```
 
 `tests/test_split_sweep.py` covers the label-disjoint split (no shared label, also across upper/lower case; deterministic per seed; validation share within 2 percentage points below the target for several fractions and seeds) and the sweep tables (mean ± SD, sorting, failed runs) on fake metrics.
+`tests/test_docbd.py` covers DocBD deduplication (conflicting labels dropped, cross-split duplicates removed, clean rows preserved), prepared-folder loading, official vs label-disjoint splits, and RGBA-to-greyscale compositing onto white.

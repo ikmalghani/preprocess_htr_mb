@@ -4,6 +4,12 @@ __pycache__/
 data/RxHandBD/
 data/*.zip
 data/synthetic_rx/
+data/synthetic_docbd_raw/
+data/synthetic_docbd/
+data/DoctorsHandwrittenPrescriptionBD/
+data/docbd_raw/
+data/Dataset/
+data/docbd*.zip
 checkpoints/*.pth
 runs/
 *.pth

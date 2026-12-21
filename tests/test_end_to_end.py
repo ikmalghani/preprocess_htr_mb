@@ -29,3 +29,23 @@ def test_train_resume_evaluate_infer(synthetic, tmp_path):
     out = tmp_path / "inf.csv"
     infer.main(["--checkpoint", str(run / "best.pth"), "--input", str(synthetic / "Test_Set"), "--output", str(out)])
     assert len(out.read_text().strip().splitlines()) == 9
+
+
+def test_docbd_train_evaluate(tmp_path):
+    raw = tmp_path / "raw"
+    import subprocess, sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, str(root / "scripts" / "make_synthetic_docbd.py"), "--out", str(raw),
+                    "--train", "20", "--val", "8", "--test", "6"], check=True, capture_output=True)
+    prepared = tmp_path / "prepared"
+    subprocess.run([sys.executable, str(root / "scripts" / "prepare_docbd.py"), "--raw", str(raw),
+                    "--out", str(prepared)], check=True, capture_output=True)
+    train.main(["--dataset", "docbd", "--data-root", str(prepared), "--epochs", "1", "--batch-size", "4",
+                "--accum-steps", "1", "--out-dir", str(tmp_path / "runs"), "--run-name", "doc",
+                "--num-workers", "0", "--val-split", "official", "--log-every", "0", "--device", "cpu",
+                "--mamba-backend", "torch", "--amp", "off"])
+    run = tmp_path / "runs" / "doc"
+    m = evaluate.main(["--checkpoint", str(run / "best.pth"), "--device", "cpu", "--mamba-backend", "torch"])
+    assert m["dataset"] == "docbd" and m["all"]["n"] == 6
+    assert (run / "test_metrics.json").is_file()

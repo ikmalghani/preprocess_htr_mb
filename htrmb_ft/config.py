@@ -11,24 +11,51 @@ from pathlib import Path
 
 import yaml
 
+from .datasets import DATASETS, DEFAULT_COLUMNS, DEFAULT_ROOTS, canonical_dataset
 from .utils import default_num_workers
+
+
+def _cli_has(argv, flag: str) -> bool:
+    return any(a == flag or a.startswith(flag + "=") for a in argv)
+
+
+def apply_dataset_defaults(args: argparse.Namespace, argv: list[str]) -> argparse.Namespace:
+    """Fill dataset-specific defaults without overriding explicit CLI flags.
+
+    YAML configs still carry the RxHandBD ``data_root`` / column names; passing ``--dataset docbd`` switches those
+    unless the user also set ``--data-root`` / ``--image-col`` / ``--text-col``.
+    """
+    args.dataset = canonical_dataset(getattr(args, "dataset", "rxhandbd"))
+    rx_root, rx_cols = DEFAULT_ROOTS["rxhandbd"], DEFAULT_COLUMNS["rxhandbd"]
+    if args.dataset != "rxhandbd":
+        if not _cli_has(argv, "--data-root") and args.data_root == rx_root:
+            args.data_root = DEFAULT_ROOTS[args.dataset]
+        if not _cli_has(argv, "--image-col") and args.image_col == rx_cols[0]:
+            args.image_col = DEFAULT_COLUMNS[args.dataset][0]
+        if not _cli_has(argv, "--text-col") and args.text_col == rx_cols[1]:
+            args.text_col = DEFAULT_COLUMNS[args.dataset][1]
+    return args
 
 
 def build_train_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Fine-tune HTR-MB (Mamba + BiLSTM handwriting recogniser) on RxHandBD.",
+        description="Fine-tune HTR-MB (Mamba + BiLSTM handwriting recogniser) on RxHandBD or Doctor's Handwritten Prescription BD.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument("--config", help="YAML file with option defaults (command line wins)")
 
     g = p.add_argument_group("data")
-    g.add_argument("--data-root", default="data/RxHandBD", help="folder containing the RxHandBD CSVs and image folders")
-    g.add_argument("--train-csv"); g.add_argument("--test-csv")
-    g.add_argument("--train-dir"); g.add_argument("--test-dir")
+    g.add_argument("--dataset", choices=list(DATASETS), default="rxhandbd",
+                   help="rxhandbd = RxHandBD (default, unchanged); docbd = prepared Doctor's Handwritten Prescription BD")
+    g.add_argument("--data-root", default="data/RxHandBD",
+                   help="folder containing the dataset CSVs and image folders (DocBD default: data/DoctorsHandwrittenPrescriptionBD)")
+    g.add_argument("--train-csv"); g.add_argument("--val-csv"); g.add_argument("--test-csv")
+    g.add_argument("--train-dir"); g.add_argument("--val-dir"); g.add_argument("--test-dir")
     g.add_argument("--image-col", default="Images"); g.add_argument("--text-col", default="Text")
     g.add_argument("--val-fraction", type=float, default=0.10, help="share of the official training set held out for validation")
-    g.add_argument("--val-split", choices=["label", "random", "by_label"], default="label",
+    g.add_argument("--val-split", choices=["label", "random", "by_label", "official"], default="label",
                    help="label = label-disjoint (no validation word occurs in training; 'by_label' is the old name); "
-                        "random = image-level random split (the old default; validation CER is optimistic)")
+                        "random = image-level random split (the old default; validation CER is optimistic); "
+                        "official = DocBD cleaned official validation folder (not available for RxHandBD)")
     g.add_argument("--split-seed", type=int, default=None,
                    help="seed for the validation split (default: the same as --seed)")
     g.add_argument("--charset-file", help="JSON/text file with the characters to use (default: built from the training labels)")
@@ -106,6 +133,8 @@ def parse_with_yaml(parser: argparse.ArgumentParser, argv=None) -> argparse.Name
         args.num_workers = default_num_workers()
     if getattr(args, "val_split", None) == "by_label":
         args.val_split = "label"
+    if hasattr(args, "dataset"):
+        apply_dataset_defaults(args, argv)
     return args
 
 
@@ -120,11 +149,16 @@ def effective_split_seed(a) -> int:
 
 
 def derive_run_name(a: argparse.Namespace) -> str:
-    """e.g. ft_clahe-deskew_w256_vlabel_s123 (method, input width, validation split mode, seed)."""
+    """e.g. ft_clahe-deskew_w256_vlabel_s123 (method, input width, validation split mode, seed).
+
+    RxHandBD names are unchanged. Other datasets insert their id: ``ft_docbd_clahe_w256_vlabel_s123``.
+    """
     base = "ft" if a.pretrained else "scratch"
     pp = method_slug(a.preprocess)
     split = getattr(a, "val_split", "label")
     split = "label" if split == "by_label" else split
     ss = getattr(a, "split_seed", None)
     ss = f"_ss{ss}" if ss is not None and ss != a.seed else ""
-    return f"{base}_{pp}_w{a.img_width}_v{split}{ss}_s{a.seed}"
+    dataset = getattr(a, "dataset", "rxhandbd") or "rxhandbd"
+    ds = "" if dataset == "rxhandbd" else f"{dataset}_"
+    return f"{base}_{ds}{pp}_w{a.img_width}_v{split}{ss}_s{a.seed}"
